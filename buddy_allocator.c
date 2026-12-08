@@ -12,13 +12,13 @@
 #define MAP_ANONYMOUS MAP_ANON
 #endif
 
-#define BUDDY_HEAP_SIZE (1u << 20)
-#define MIN_ORDER 5
-#define MAX_ORDER 20
+#define BUDDY_HEAP_SIZE (1u << 20) /* 1 MiB */
+#define MIN_ORDER 5                /* 32 B  */
+#define MAX_ORDER 20               /* 1 MiB */
 #define MIN_BLOCK (1u << MIN_ORDER)
 #define MAGIC UINT32_C(0xBADDCAFE)
 
-/* 16-byte header => payload (block + 16) is always 16-byte aligned */
+/* 16-byte header => payload (block + 16) is always strictly 16-byte aligned */
 typedef struct buddy_header {
     uint32_t magic;
     uint16_t order;
@@ -88,7 +88,9 @@ static void list_push(unsigned order, void *block)
 static void *list_pop(unsigned order)
 {
     free_node_t *node = free_lists[order];
-    if (node) free_lists[order] = node->next;
+    if (!node) return NULL;
+    free_lists[order] = node->next;
+    node->next = NULL;
     return (char *)node - sizeof(buddy_header_t);
 }
 
@@ -97,7 +99,9 @@ static int list_remove(unsigned order, void *block)
     free_node_t **current = &free_lists[order];
     while (*current) {
         if (*current == node_at(block)) {
-            *current = (*current)->next;
+            free_node_t *removed = *current;
+            *current = removed->next;
+            removed->next = NULL;
             return 1;
         }
         current = &(*current)->next;
@@ -202,7 +206,13 @@ void buddy_free(void *ptr)
         if (buddy_header->magic != MAGIC || buddy_header->allocated ||
             buddy_header->order != order || !list_remove(order, buddy))
             break;
-        if (buddy < block) block = buddy;
+        /* Scrub stale header at the midpoint of the coalesced parent block */
+        if (buddy < block) {
+            ((buddy_header_t *)block)->magic = 0;
+            block = buddy;
+        } else {
+            buddy_header->magic = 0;
+        }
         order++;
     }
     list_push(order, block);
@@ -228,6 +238,7 @@ void *buddy_realloc(void *ptr, size_t size)
     lock_buddy();
     buddy_header_t *header = header_from_ptr(ptr);
     if (!header) {
+        fprintf(stderr, "buddy_realloc: invalid or freed pointer %p\n", ptr);
         error_count++;
         unlock_buddy();
         return NULL;
@@ -267,6 +278,7 @@ void *buddy_realloc(void *ptr, size_t size)
             size_t offset = (size_t)(block - arena);
             char *buddy = arena + (offset ^ order_size(header->order));
             list_remove(header->order, buddy);
+            ((buddy_header_t *)buddy)->magic = 0; /* scrub interior midpoint header */
             header->order++;
         }
         header->requested = size;
@@ -281,6 +293,16 @@ void *buddy_realloc(void *ptr, size_t size)
     buddy_free(ptr);
     unlock_buddy();
     return new_ptr;
+}
+
+size_t buddy_usable_size(void *ptr)
+{
+    if (!ptr) return 0;
+    lock_buddy();
+    buddy_header_t *header = header_from_ptr(ptr);
+    size_t usable = header ? (order_size(header->order) - sizeof(buddy_header_t)) : 0;
+    unlock_buddy();
+    return usable;
 }
 
 void buddy_get_stats(buddy_stats_t *stats)
@@ -342,7 +364,7 @@ double buddy_external_fragmentation(const buddy_stats_t *stats)
 {
     return stats->free_bytes == 0
         ? 0.0
-        : 1.0 - (double)stats->largest_free / stats->free_bytes;
+        : 1.0 - (double)stats->largest_free / (double)stats->free_bytes;
 }
 
 double buddy_internal_fragmentation(const buddy_stats_t *stats)
@@ -350,7 +372,7 @@ double buddy_internal_fragmentation(const buddy_stats_t *stats)
     return stats->used_block_bytes == 0
         ? 0.0
         : (double)(stats->used_block_bytes - stats->requested_bytes) /
-          stats->used_block_bytes;
+          (double)stats->used_block_bytes;
 }
 
 int buddy_check(int verbose)
@@ -417,9 +439,46 @@ int buddy_check(int verbose)
         buddy_get_stats(&stats);
         printf("buddy: free=%zu allocated=%zu free-list-bytes=%zu\n",
                stats.free_bytes, stats.used_block_bytes, free_list_bytes);
+        for (unsigned order = MIN_ORDER; order <= MAX_ORDER; order++) {
+            size_t n = 0;
+            for (free_node_t *node = free_lists[order]; node; node = node->next) n++;
+            if (n > 0)
+                printf("  order %2u (%7zu B): %zu free block(s)\n",
+                       order, order_size(order), n);
+        }
     }
     unlock_buddy();
     return 0;
+}
+
+void buddy_dump(void) { buddy_check(1); }
+
+size_t buddy_report_leaks(void)
+{
+    lock_buddy();
+    if (!arena) { unlock_buddy(); return 0; }
+    size_t leaked_bytes = 0, leaked_blocks = 0;
+    for (size_t offset = 0; offset < BUDDY_HEAP_SIZE;) {
+        buddy_header_t *h = (buddy_header_t *)(arena + offset);
+        if (h->magic != MAGIC || h->order < MIN_ORDER || h->order > MAX_ORDER) break;
+        size_t sz = order_size(h->order);
+        if (h->allocated) {
+            if (leaked_blocks == 0)
+                fprintf(stderr, "=== BUDDY MEMORY LEAK REPORT ===\n");
+            leaked_blocks++;
+            leaked_bytes += h->requested;
+            fprintf(stderr, "  [LEAK #%zu] ptr=%p offset=%zu order=%u (%zuB) requested=%zuB\n",
+                    leaked_blocks, (void *)(arena + offset + sizeof(buddy_header_t)),
+                    offset, (unsigned)h->order, sz, h->requested);
+        }
+        offset += sz;
+    }
+    if (leaked_blocks > 0) {
+        fprintf(stderr, "Total: %zu unfreed bytes in %zu buddy blocks.\n",
+                leaked_bytes, leaked_blocks);
+    }
+    unlock_buddy();
+    return leaked_bytes;
 }
 
 void buddy_map(int width)
@@ -428,7 +487,7 @@ void buddy_map(int width)
     if (!arena || width <= 0) { unlock_buddy(); return; }
     putchar('[');
     for (int i = 0; i < width; i++) {
-        size_t target = (size_t)i * BUDDY_HEAP_SIZE / width;
+        size_t target = (size_t)i * BUDDY_HEAP_SIZE / (size_t)width;
         size_t off = 0;
         int alloc = 0;
         while (off < BUDDY_HEAP_SIZE) {
