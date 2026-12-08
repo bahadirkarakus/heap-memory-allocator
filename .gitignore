@@ -2,10 +2,12 @@
 test_basic
 test_buddy
 test_asan
+test_buddy_asan
 benchmark
 benchmark_buddy
 simulator
 gui_simulator
+results_timeseries.csv
 *.o
 *.a
 *.so
@@ -27,4 +29,3 @@ compile_commands.json
 *.fdb_latexmk
 *.synctex.gz
 ius-logo.png
-
