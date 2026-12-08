@@ -1,13 +1,11 @@
 /*
- * Real-Time 60 FPS Heap Memory Allocator Visualizer (Raylib)
+ * Modern HiDPI 60 FPS Heap Memory Allocator Visualizer (Raylib)
  *
- * Simultaneous dual-view visualization of the 1 MiB (2^20 B) arena:
- *   1) Top 1D Proportional Contiguous Arena Strip (with KB labels & hover outline)
- *   2) Left 2D 64x64 Memory Matrix (4,096 cells x 256 B = 1 MiB)
- *   3) Right-Top Real-Time Fragmentation & Utilization History Graph (200 samples)
- *   4) Right-Bottom Telemetry Dashboard + Mouse Hover Block Header/Tag Inspector
- *
- * Supports all 6 Boundary-Tag List strategies + Binary Buddy System across 3 live workloads.
+ * Designed for instant visual clarity:
+ *   - Crisp anti-aliased system TrueType fonts (macOS SF / Arial + Monospace numbers)
+ *   - Interactive clickable Strategy Tabs (1-7) & Action Toolbar (Play/Pause, Step, Burst, Clear, Workload)
+ *   - Spacious Hero Arena Card with toggleable [Linear Blocks] and [2D 1KB Tile Map] views + Memory Ruler
+ *   - 4 Large KPI Cards with live progress bars + Smooth Fragmentation Trend Chart
  */
 
 #include "allocator.h"
@@ -18,36 +16,17 @@
 #include <stdio.h>
 #include <string.h>
 
-#define WINDOW_WIDTH   1220
-#define WINDOW_HEIGHT   730
-#define MAX_BLOCKS     4096
-#define SIM_SLOTS       192
-#define GRID_DIM         64
-#define GRID_CELLS     (GRID_DIM * GRID_DIM) /* 4,096 cells x 256 B = 1 MiB */
-#define CELL_BYTES      256
-#define HISTORY_LEN     200
+#define WINDOW_WIDTH    1200
+#define WINDOW_HEIGHT    740
+#define MAX_BLOCKS      4096
+#define SIM_SLOTS        160
+#define HISTORY_LEN      180
 
-/* Layout coordinates */
-#define STRIP_X          36
-#define STRIP_Y         112
-#define STRIP_W        1148
-#define STRIP_H          54
-
-#define GRID_X           36
-#define GRID_Y          198
-#define CELL_PX           7
-#define GRID_W         (GRID_DIM * CELL_PX) /* 448 px */
-#define GRID_H         (GRID_DIM * CELL_PX) /* 448 px */
-
-#define CHART_X         512
-#define CHART_Y         198
-#define CHART_W         672
-#define CHART_H         205
-
-#define INFO_X          512
-#define INFO_Y          432
-#define INFO_W          672
-#define INFO_H          214
+/* 2D Tile Grid: 64 cols x 16 rows = 1,024 tiles x 1 KiB = 1 MiB */
+#define TILE_COLS         64
+#define TILE_ROWS         16
+#define TILE_COUNT      (TILE_COLS * TILE_ROWS)
+#define TILE_BYTES      1024
 
 typedef enum {
     GUI_WORKLOAD_SAWTOOTH = 0,
@@ -57,10 +36,9 @@ typedef enum {
 } gui_workload_t;
 
 typedef enum {
-    CELL_FREE = 0,
-    CELL_PAYLOAD = 1,
-    CELL_WASTE = 2
-} cell_state_t;
+    VIEW_LINEAR = 0,
+    VIEW_GRID_2D = 1
+} arena_view_t;
 
 typedef struct {
     void  *ptr;
@@ -71,6 +49,7 @@ typedef struct {
     strategy_t     strategy;
     int            use_buddy;
     gui_workload_t workload;
+    arena_view_t   view_mode;
     int            paused;
     uint32_t       rng;
     size_t         ops_done;
@@ -86,17 +65,126 @@ typedef struct {
     int            hist_head;
 } sim_ctx_t;
 
-static const Color COL_BG        = { 15,  20,  30, 255 };
-static const Color COL_PANEL     = { 24,  32,  46, 255 };
-static const Color COL_BORDER    = { 58,  72,  96, 255 };
-static const Color COL_FREE      = { 44,  54,  70, 255 };
-static const Color COL_PAYLOAD   = { 52, 148, 235, 255 }; /* Allocated Payload (Blue) */
-static const Color COL_WASTE     = { 232, 138, 42, 255 }; /* Internal Frag / Overhead (Orange) */
-static const Color COL_HOVER     = { 250, 204, 21, 255 }; /* Gold highlight */
-static const Color COL_EXT_LINE  = { 56, 189, 248, 255 }; /* Cyan */
-static const Color COL_INT_LINE  = { 251, 146, 60, 255 }; /* Orange */
-static const Color COL_UTIL_LINE = { 52, 211, 153, 255 }; /* Emerald */
+typedef struct {
+    Font ui_reg;
+    Font ui_bold;
+    Font mono;
+    int  custom_reg;
+    int  custom_bold;
+    int  custom_mono;
+} ui_fonts_t;
 
+/* Modern Slate / Tailwind Dark Palette */
+static const Color C_BG          = {  11,  15,  25, 255 }; /* #0B0F19 */
+static const Color C_CARD        = {  19,  26,  41, 255 }; /* #131A29 */
+static const Color C_CARD_ALT    = {  26,  35,  54, 255 }; /* #1A2336 */
+static const Color C_BORDER      = {  42,  54,  79, 255 }; /* #2A364F */
+static const Color C_TEXT        = { 241, 245, 249, 255 }; /* #F1F5F9 */
+static const Color C_SUBTEXT     = { 148, 163, 184, 255 }; /* #94A3B8 */
+static const Color C_MUTED       = { 100, 116, 139, 255 }; /* #64748B */
+
+static const Color C_BLUE        = {  59, 130, 246, 255 }; /* #3B82F6 Allocated Payload */
+static const Color C_BLUE_DARK   = {  37,  99, 235, 255 }; /* #2563EB Active Tab */
+static const Color C_AMBER       = { 245, 158,  11, 255 }; /* #F59E0B Internal Waste */
+static const Color C_FREE_BLK    = {  30,  41,  59, 255 }; /* #1E293B Free Arena */
+static const Color C_CYAN        = {  56, 189, 248, 255 }; /* #38BDF8 External Frag */
+static const Color C_EMERALD     = {  16, 185, 129, 255 }; /* #10B981 Utilization / Active */
+static const Color C_GOLD        = { 250, 204,  21, 255 }; /* #FACC15 Hover Highlight */
+
+/* ---- Font Loader & Crisp Text Helpers ---- */
+static Font try_load_font(const char *const *paths, int size_px, int *is_custom)
+{
+    for (int i = 0; paths[i] != NULL; i++) {
+        if (FileExists(paths[i])) {
+            Font f = LoadFontEx(paths[i], size_px, NULL, 0);
+            if (f.texture.id != 0 && f.glyphCount > 0) {
+                SetTextureFilter(f.texture, TEXTURE_FILTER_BILINEAR);
+                *is_custom = 1;
+                return f;
+            }
+        }
+    }
+    *is_custom = 0;
+    return GetFontDefault();
+}
+
+static void load_ui_fonts(ui_fonts_t *f)
+{
+    static const char *const reg_candidates[] = {
+        "/System/Library/Fonts/Supplemental/Arial.ttf",
+        "/System/Library/Fonts/SFNS.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/TTF/DejaVuSans.ttf",
+        "/usr/share/fonts/liberation/LiberationSans-Regular.ttf",
+        NULL
+    };
+    static const char *const bold_candidates[] = {
+        "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+        "/System/Library/Fonts/Supplemental/Arial Rounded Bold.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/liberation/LiberationSans-Bold.ttf",
+        NULL
+    };
+    static const char *const mono_candidates[] = {
+        "/System/Library/Fonts/SFNSMono.ttf",
+        "/System/Library/Fonts/Supplemental/Andale Mono.ttf",
+        "/System/Library/Fonts/Supplemental/Courier New Bold.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+        NULL
+    };
+
+    f->ui_reg  = try_load_font(reg_candidates,  64, &f->custom_reg);
+    f->ui_bold = try_load_font(bold_candidates, 64, &f->custom_bold);
+    f->mono    = try_load_font(mono_candidates, 64, &f->custom_mono);
+}
+
+static void unload_ui_fonts(ui_fonts_t *f)
+{
+    if (f->custom_reg)  UnloadFont(f->ui_reg);
+    if (f->custom_bold) UnloadFont(f->ui_bold);
+    if (f->custom_mono) UnloadFont(f->mono);
+}
+
+static void draw_txt(Font font, const char *text, float x, float y, float size, Color col)
+{
+    DrawTextEx(font, text, (Vector2){ (float)(int)x, (float)(int)y }, size, 0.4f, col);
+}
+
+static float measure_txt(Font font, const char *text, float size)
+{
+    return MeasureTextEx(font, text, size, 0.4f).x;
+}
+
+static void draw_txt_centered(Font font, const char *text, Rectangle box, float size, Color col)
+{
+    Vector2 m = MeasureTextEx(font, text, size, 0.4f);
+    float tx = box.x + (box.width - m.x) * 0.5f;
+    float ty = box.y + (box.height - m.y) * 0.5f;
+    DrawTextEx(font, text, (Vector2){ (float)(int)tx, (float)(int)ty }, size, 0.4f, col);
+}
+
+static void draw_card(Rectangle r)
+{
+    DrawRectangleRounded(r, 0.06f, 8, C_CARD);
+    DrawRectangleRoundedLinesEx(r, 0.06f, 8, 1.0f, C_BORDER);
+}
+
+/* Returns 1 if button clicked */
+static int draw_button(const ui_fonts_t *f, Rectangle r, const char *label,
+                       int active, Color active_col, Vector2 mouse, int clicked)
+{
+    int hovered = CheckCollisionPointRec(mouse, r);
+    Color bg = active ? active_col : (hovered ? C_CARD_ALT : C_CARD);
+    Color border = active ? active_col : (hovered ? C_SUBTEXT : C_BORDER);
+    DrawRectangleRounded(r, 0.24f, 8, bg);
+    DrawRectangleRoundedLinesEx(r, 0.24f, 8, 1.0f, border);
+    draw_txt_centered(active ? f->ui_bold : f->ui_reg, label, r, 14.5f,
+                      active ? WHITE : (hovered ? C_TEXT : C_SUBTEXT));
+    return hovered && clicked;
+}
+
+/* ---- Simulation Logic ---- */
 static uint32_t xorshift32(uint32_t *state)
 {
     uint32_t x = *state;
@@ -107,19 +195,10 @@ static uint32_t xorshift32(uint32_t *state)
     return x;
 }
 
-static const char *gui_workload_name(gui_workload_t w)
+static const char *gui_workload_label(gui_workload_t w)
 {
-    static const char *names[] = {
-        "Sawtooth Burst",
-        "Uniform (1B-12KB)",
-        "Pareto Small-Obj"
-    };
+    static const char *names[] = { "Sawtooth", "Uniform", "Pareto" };
     return names[w % GUI_WORKLOAD_COUNT];
-}
-
-static const char *ctx_strategy_label(const sim_ctx_t *ctx)
-{
-    return ctx->use_buddy ? "buddy_system" : strategy_name(ctx->strategy);
 }
 
 static void push_history(sim_ctx_t *ctx, float ext, float in_f, float util)
@@ -132,8 +211,8 @@ static void push_history(sim_ctx_t *ctx, float ext, float in_f, float util)
         idx = ctx->hist_head;
         ctx->hist_head = (ctx->hist_head + 1) % HISTORY_LEN;
     }
-    ctx->ext_hist[idx] = ext;
-    ctx->int_hist[idx] = in_f;
+    ctx->ext_hist[idx]  = ext;
+    ctx->int_hist[idx]  = in_f;
     ctx->util_hist[idx] = util;
 }
 
@@ -176,14 +255,14 @@ static void record_current_sample(sim_ctx_t *ctx)
 
 static void reset_sim(sim_ctx_t *ctx, strategy_t strat, int use_buddy)
 {
-    ctx->strategy = strat;
-    ctx->use_buddy = use_buddy;
-    ctx->rng = 0xC0FFEEu;
-    ctx->ops_done = 0;
-    ctx->alloc_attempts = 0;
+    ctx->strategy        = strat;
+    ctx->use_buddy       = use_buddy;
+    ctx->rng             = 0xC0FFEEu;
+    ctx->ops_done        = 0;
+    ctx->alloc_attempts  = 0;
     ctx->alloc_successes = 0;
-    ctx->hist_count = 0;
-    ctx->hist_head = 0;
+    ctx->hist_count      = 0;
+    ctx->hist_head       = 0;
     memset(ctx->slots, 0, sizeof(ctx->slots));
 
     if (use_buddy) {
@@ -194,8 +273,7 @@ static void reset_sim(sim_ctx_t *ctx, strategy_t strat, int use_buddy)
         allocator_init(strat);
     }
     snprintf(ctx->last_event, sizeof(ctx->last_event),
-             "Initialized 1 MiB arena [%s | %s]",
-             ctx_strategy_label(ctx), gui_workload_name(ctx->workload));
+             "Arena ready (1,024 KB)  -  Hover any block to inspect header & boundary tags");
     record_current_sample(ctx);
 }
 
@@ -212,7 +290,7 @@ static void clear_all_allocations(sim_ctx_t *ctx)
         }
     }
     snprintf(ctx->last_event, sizeof(ctx->last_event),
-             "CLEAR: Freed %zu blocks -> Coalesced into 1 contiguous 1,048,576 B block", freed);
+             "Cleared %zu active blocks  ->  Coalesced into 1 contiguous 1,024 KB free block", freed);
     record_current_sample(ctx);
 }
 
@@ -221,20 +299,20 @@ static size_t pick_gui_size(sim_ctx_t *ctx)
     uint32_t r = xorshift32(&ctx->rng);
     switch (ctx->workload) {
     case GUI_WORKLOAD_UNIFORM:
-        return 256 + (size_t)(r % 12288);
+        return 1024 + (size_t)(r % 24576);
     case GUI_WORKLOAD_PARETO: {
         uint32_t pct = r % 100;
         uint32_t r2 = xorshift32(&ctx->rng);
-        if (pct < 75) return 64 + (size_t)(r2 % 768);
-        if (pct < 94) return 1024 + (size_t)(r2 % 4096);
-        return 8192 + (size_t)(r2 % 32768);
+        if (pct < 70) return 512 + (size_t)(r2 % 3072);
+        if (pct < 92) return 4096 + (size_t)(r2 % 12288);
+        return 16384 + (size_t)(r2 % 49152);
     }
     case GUI_WORKLOAD_SAWTOOTH:
     default: {
-        size_t phase = (ctx->ops_done / 96) % 3;
-        if (phase == 0) return 1024 + (size_t)(r % 8192);
-        if (phase == 1) return 256 + (size_t)(r % 3072);
-        return 8192 + (size_t)(r % 36864);
+        size_t phase = (ctx->ops_done / 72) % 3;
+        if (phase == 0) return 2048 + (size_t)(r % 16384);
+        if (phase == 1) return 1024 + (size_t)(r % 8192);
+        return 12288 + (size_t)(r % 45056);
     }
     }
 }
@@ -242,8 +320,7 @@ static size_t pick_gui_size(sim_ctx_t *ctx)
 static void step_simulation(sim_ctx_t *ctx, int count)
 {
     for (int k = 0; k < count; k++) {
-        /* Sawtooth checkerboard free wave to visibly demonstrate external fragmentation */
-        if (ctx->workload == GUI_WORKLOAD_SAWTOOTH && (ctx->ops_done % 96) == 64) {
+        if (ctx->workload == GUI_WORKLOAD_SAWTOOTH && (ctx->ops_done % 72) == 48) {
             size_t wave_freed = 0;
             for (int s = 1; s < SIM_SLOTS; s += 2) {
                 if (ctx->slots[s].ptr) {
@@ -255,7 +332,7 @@ static void step_simulation(sim_ctx_t *ctx, int count)
                 }
             }
             snprintf(ctx->last_event, sizeof(ctx->last_event),
-                     "Step %zu: Checkerboard Free Wave (-%zu odd slots freed)",
+                     "Op #%zu:  Checkerboard free wave (-%zu alternating blocks freed)",
                      ctx->ops_done + 1, wave_freed);
         }
 
@@ -272,8 +349,8 @@ static void step_simulation(sim_ctx_t *ctx, int count)
                     slot->ptr = np;
                     slot->size = nsz;
                     snprintf(ctx->last_event, sizeof(ctx->last_event),
-                             "Step %zu: REALLOC slot %d -> %zu B (%s)",
-                             ctx->ops_done + 1, idx, nsz, (np == old_p) ? "in-place" : "moved");
+                             "Op #%zu:  realloc(slot %d, %zu B)  ->  %s",
+                             ctx->ops_done + 1, idx, nsz, (np == old_p) ? "resized in-place" : "relocated");
                 }
             } else {
                 size_t old_sz = slot->size;
@@ -282,7 +359,7 @@ static void step_simulation(sim_ctx_t *ctx, int count)
                 slot->ptr = NULL;
                 slot->size = 0;
                 snprintf(ctx->last_event, sizeof(ctx->last_event),
-                         "Step %zu: FREE slot %d (%zu B) + O(1) neighbor check",
+                         "Op #%zu:  free(slot %d, %zu B)  ->  merged adjacent free neighbors",
                          ctx->ops_done + 1, idx, old_sz);
             }
         } else {
@@ -294,12 +371,12 @@ static void step_simulation(sim_ctx_t *ctx, int count)
                 slot->size = req;
                 ctx->alloc_successes++;
                 snprintf(ctx->last_event, sizeof(ctx->last_event),
-                         "Step %zu: MALLOC slot %d (%zu B) -> OK",
-                         ctx->ops_done + 1, idx, req);
+                         "Op #%zu:  malloc(%zu B)  ->  slot %d allocated",
+                         ctx->ops_done + 1, req, idx);
             } else {
                 snprintf(ctx->last_event, sizeof(ctx->last_event),
-                         "Step %zu: MALLOC slot %d (%zu B) -> OOM (External Frag)",
-                         ctx->ops_done + 1, idx, req);
+                         "Op #%zu:  malloc(%zu B)  ->  rejected (external fragmentation)",
+                         ctx->ops_done + 1, req);
             }
         }
         ctx->ops_done++;
@@ -323,250 +400,371 @@ static int find_block_at_offset(const alloc_block_info_t *blocks, size_t n, size
     return -1;
 }
 
-static void render_dashboard(const sim_ctx_t *ctx, const alloc_stats_t *stats,
-                             const alloc_block_info_t *blocks, size_t block_count,
-                             double ext_frag, double int_frag, Vector2 mouse)
+/* ---- KPI Card Renderer ---- */
+static void draw_kpi_card(const ui_fonts_t *f, Rectangle r, const char *title,
+                          const char *big_val, const char *subtitle,
+                          float progress, Color accent)
 {
-    ClearBackground(COL_BG);
+    draw_card(r);
+    draw_txt(f->ui_bold, title, r.x + 18, r.y + 15, 12.5f, C_SUBTEXT);
+    draw_txt(f->mono,    big_val, r.x + 18, r.y + 42, 30.0f, C_TEXT);
+    draw_txt(f->ui_reg,  subtitle, r.x + 18, r.y + 84, 13.5f, C_MUTED);
 
-    /* ---- Header ---- */
-    DrawText("Custom C11 Heap Memory Allocator - Live Arena Visualizer", 36, 18, 25, RAYWHITE);
-    DrawText("[1-6] List Strats  [7] Buddy  [W] Workload  [SPACE] Burst x24  [S] Step  [P] Pause  [C] Clear  [R] Reset",
-             36, 52, 16, LIGHTGRAY);
-    DrawText(ctx->last_event, 36, 78, 18, COL_HOVER);
+    /* Progress bar track & fill */
+    Rectangle track = { r.x + 18, r.y + r.height - 22, r.width - 36, 7 };
+    DrawRectangleRounded(track, 0.5f, 4, C_FREE_BLK);
+    if (progress < 0.0f) progress = 0.0f;
+    if (progress > 1.0f) progress = 1.0f;
+    if (progress > 0.005f) {
+        Rectangle fill = { track.x, track.y, track.width * progress, track.height };
+        if (fill.width < 6.0f) fill.width = 6.0f;
+        DrawRectangleRounded(fill, 0.5f, 4, accent);
+    }
+}
 
-    /* Strategy & Workload Badge */
-    DrawRectangleRounded((Rectangle){ 840, 14, 344, 34 }, 0.25f, 6, COL_PANEL);
-    DrawRectangleRoundedLines((Rectangle){ 840, 14, 344, 34 }, 0.25f, 6, COL_BORDER);
-    char badge[128];
-    snprintf(badge, sizeof(badge), "%s  |  %s%s",
-             ctx_strategy_label(ctx), gui_workload_name(ctx->workload),
-             ctx->paused ? " [PAUSED]" : "");
-    DrawText(badge, 854, 22, 17, SKYBLUE);
+/* ---- Full Dashboard Scene Renderer (also handles mouse clicks on UI buttons) ---- */
+static void render_and_interact(sim_ctx_t *ctx, const ui_fonts_t *f,
+                                const alloc_stats_t *stats,
+                                const alloc_block_info_t *blocks, size_t block_count,
+                                double ext_frag, double int_frag,
+                                Vector2 mouse, int clicked)
+{
+    ClearBackground(C_BG);
 
-    /* Detect hovered block from either 1D Strip or 2D 64x64 Grid */
+    /* =========================================================================
+     * 1) TOP HEADER & ACTION TOOLBAR (y = 18 .. 116)
+     * ========================================================================= */
+    draw_txt(f->ui_bold, "Heap Memory Allocator", 32, 20, 24.0f, C_TEXT);
+    draw_txt(f->ui_reg,  "1 MiB Virtual Memory Arena   |   Live Fragmentation Visualizer", 32, 48, 14.0f, C_SUBTEXT);
+
+    /* Action buttons (top-right) */
+    char wk_btn[48];
+    snprintf(wk_btn, sizeof(wk_btn), "Workload: %s (W)", gui_workload_label(ctx->workload));
+
+    if (draw_button(f, (Rectangle){ 558, 22, 118, 34 },
+                    ctx->paused ? "Resume (P)" : "Pause (P)",
+                    !ctx->paused, C_EMERALD, mouse, clicked)) {
+        ctx->paused = !ctx->paused;
+    }
+    if (draw_button(f, (Rectangle){ 684, 22, 86, 34 }, "Step (S)", 0, C_BLUE_DARK, mouse, clicked)) {
+        step_simulation(ctx, 1);
+    }
+    if (draw_button(f, (Rectangle){ 778, 22, 118, 34 }, "+24 Burst", 0, C_BLUE_DARK, mouse, clicked)) {
+        step_simulation(ctx, 24);
+    }
+    if (draw_button(f, (Rectangle){ 904, 22, 92, 34 }, "Clear (C)", 0, C_BLUE_DARK, mouse, clicked)) {
+        clear_all_allocations(ctx);
+    }
+    if (draw_button(f, (Rectangle){ 1004, 22, 164, 34 }, wk_btn, 0, C_BLUE_DARK, mouse, clicked)) {
+        ctx->workload = (gui_workload_t)((ctx->workload + 1) % GUI_WORKLOAD_COUNT);
+        reset_sim(ctx, ctx->strategy, ctx->use_buddy);
+    }
+
+    /* 7 Strategy Pill Tabs (y = 76 .. 110) */
+    static const char *const tab_labels[7] = {
+        "1  First-Fit",
+        "2  Next-Fit",
+        "3  Best-Fit",
+        "4  Worst-Fit",
+        "5  Explicit-Fit",
+        "6  Segregated-Fit",
+        "7  Buddy System"
+    };
+    float tab_gap = 8.0f;
+    float tab_w = (1136.0f - tab_gap * 6.0f) / 7.0f;
+    for (int t = 0; t < 7; t++) {
+        int is_active = (t < 6) ? (!ctx->use_buddy && (int)ctx->strategy == t) : ctx->use_buddy;
+        Rectangle tr = { 32.0f + (float)t * (tab_w + tab_gap), 76.0f, tab_w, 34.0f };
+        if (draw_button(f, tr, tab_labels[t], is_active, C_BLUE_DARK, mouse, clicked)) {
+            if (t < 6) reset_sim(ctx, (strategy_t)t, 0);
+            else       reset_sim(ctx, FIRST_FIT, 1);
+        }
+    }
+
+    /* =========================================================================
+     * 2) CENTER HERO CARD: PHYSICAL 1 MiB ARENA MAP (y = 124 .. 404)
+     * ========================================================================= */
+    Rectangle hero = { 32, 124, 1136, 280 };
+    draw_card(hero);
+
+    draw_txt(f->ui_bold, "Physical 1 MiB Arena Map", hero.x + 20, hero.y + 16, 17.0f, C_TEXT);
+
+    /* Inline Legend inside Hero Header */
+    float lx = hero.x + 270;
+    float ly = hero.y + 19;
+    DrawCircle((int)lx + 6, (int)ly + 7, 5.0f, C_BLUE);
+    draw_txt(f->ui_reg, "Payload", lx + 17, ly, 14.0f, C_SUBTEXT);
+    DrawCircle((int)lx + 96, (int)ly + 7, 5.0f, C_AMBER);
+    draw_txt(f->ui_reg, "Internal Padding / Overhead", lx + 107, ly, 14.0f, C_SUBTEXT);
+    DrawCircle((int)lx + 318, (int)ly + 7, 5.0f, C_SUBTEXT);
+    draw_txt(f->ui_reg, "Free Block", lx + 329, ly, 14.0f, C_SUBTEXT);
+
+    /* View Toggle Buttons (Linear Blocks vs 2D Tile Grid) */
+    if (draw_button(f, (Rectangle){ hero.x + hero.width - 252, hero.y + 11, 114, 28 },
+                    "Linear Blocks", ctx->view_mode == VIEW_LINEAR, C_CARD_ALT, mouse, clicked)) {
+        ctx->view_mode = VIEW_LINEAR;
+    }
+    if (draw_button(f, (Rectangle){ hero.x + hero.width - 130, hero.y + 11, 110, 28 },
+                    "2D Tile Grid", ctx->view_mode == VIEW_GRID_2D, C_CARD_ALT, mouse, clicked)) {
+        ctx->view_mode = VIEW_GRID_2D;
+    }
+
     int hovered_idx = -1;
-    if (stats->heap_size > 0 && block_count > 0) {
-        if (CheckCollisionPointRec(mouse, (Rectangle){ STRIP_X, STRIP_Y, STRIP_W, STRIP_H })) {
-            double frac = (double)(mouse.x - STRIP_X) / (double)STRIP_W;
+    Rectangle map_area = { hero.x + 20, hero.y + 54, hero.width - 40, 148 };
+
+    if (ctx->view_mode == VIEW_LINEAR) {
+        /* Tall, super-clean 1D Contiguous Block Bar + Address Ruler */
+        Rectangle bar = { map_area.x, map_area.y + 4, map_area.width, 116 };
+        DrawRectangle((int)bar.x, (int)bar.y, (int)bar.width, (int)bar.height, C_FREE_BLK);
+
+        if (stats->heap_size > 0 && CheckCollisionPointRec(mouse, bar)) {
+            double frac = (double)(mouse.x - bar.x) / (double)bar.width;
             if (frac < 0.0) frac = 0.0;
             if (frac >= 0.999999) frac = 0.999999;
-            size_t off = (size_t)(frac * (double)stats->heap_size);
-            hovered_idx = find_block_at_offset(blocks, block_count, off);
-        } else if (CheckCollisionPointRec(mouse, (Rectangle){ GRID_X, GRID_Y, GRID_W, GRID_H })) {
-            int gx = (int)(mouse.x - GRID_X) / CELL_PX;
-            int gy = (int)(mouse.y - GRID_Y) / CELL_PX;
-            if (gx >= 0 && gx < GRID_DIM && gy >= 0 && gy < GRID_DIM) {
-                size_t off = (size_t)(gy * GRID_DIM + gx) * CELL_BYTES;
-                hovered_idx = find_block_at_offset(blocks, block_count, off);
+            hovered_idx = find_block_at_offset(blocks, block_count,
+                                               (size_t)(frac * (double)stats->heap_size));
+        }
+
+        for (size_t i = 0; i < block_count && i < MAX_BLOCKS && stats->heap_size > 0; i++) {
+            float s_frac = (float)blocks[i].offset / (float)stats->heap_size;
+            float e_frac = (float)(blocks[i].offset + blocks[i].size) / (float)stats->heap_size;
+            int x0 = (int)(bar.x + s_frac * bar.width);
+            int x1 = (int)(bar.x + e_frac * bar.width);
+            int w  = x1 - x0;
+            if (w < 1) w = 1;
+
+            if (blocks[i].allocated) {
+                DrawRectangle(x0, (int)bar.y, w, (int)bar.height, C_BLUE);
+                if (blocks[i].size > blocks[i].requested) {
+                    float r_frac = (float)blocks[i].requested / (float)stats->heap_size;
+                    int rw = (int)(r_frac * bar.width);
+                    if (rw < 0) rw = 0;
+                    if (w > rw) {
+                        DrawRectangle(x0 + rw, (int)bar.y, w - rw, (int)bar.height, C_AMBER);
+                    }
+                }
+            } else {
+                DrawRectangle(x0, (int)bar.y, w, (int)bar.height, C_FREE_BLK);
+            }
+
+            /* Clean block separator line */
+            DrawLine(x0, (int)bar.y, x0, (int)(bar.y + bar.height), C_BG);
+
+            if (w >= 52) {
+                char lbl[24];
+                snprintf(lbl, sizeof(lbl), "%zu KB", blocks[i].size / 1024);
+                draw_txt(f->mono, lbl, (float)x0 + 7.0f, bar.y + 49.0f, 13.0f,
+                         blocks[i].allocated ? WHITE : C_SUBTEXT);
             }
         }
-    }
 
-    /* ---- 1) Top 1D Proportional Contiguous Arena Strip ---- */
-    DrawRectangle(STRIP_X, STRIP_Y, STRIP_W, STRIP_H, COL_FREE);
-    for (size_t i = 0; i < block_count && i < MAX_BLOCKS && stats->heap_size > 0; i++) {
-        float start = (float)blocks[i].offset / (float)stats->heap_size;
-        float end   = (float)(blocks[i].offset + blocks[i].size) / (float)stats->heap_size;
-        int x0 = STRIP_X + (int)(start * STRIP_W);
-        int x1 = STRIP_X + (int)(end * STRIP_W);
-        int w  = x1 - x0;
-        if (w < 1) w = 1;
+        DrawRectangleLinesEx(bar, 1.0f, C_BORDER);
 
-        if (blocks[i].allocated) {
-            DrawRectangle(x0, STRIP_Y, w, STRIP_H, COL_PAYLOAD);
-            if (blocks[i].size > blocks[i].requested) {
-                float req_frac = (float)blocks[i].requested / (float)stats->heap_size;
-                int rw = (int)(req_frac * STRIP_W);
-                if (rw < 0) rw = 0;
-                if (w > rw) {
-                    DrawRectangle(x0 + rw, STRIP_Y, w - rw, STRIP_H, COL_WASTE);
+        if (hovered_idx >= 0 && stats->heap_size > 0) {
+            const alloc_block_info_t *hb = &blocks[hovered_idx];
+            float hx = bar.x + ((float)hb->offset / (float)stats->heap_size) * bar.width;
+            float hw = ((float)hb->size / (float)stats->heap_size) * bar.width;
+            if (hw < 4.0f) hw = 4.0f;
+            DrawRectangleLinesEx((Rectangle){ hx, bar.y - 1, hw, bar.height + 2 }, 2.5f, C_GOLD);
+        }
+
+        /* Address Ruler: 0 KB, 256 KB, 512 KB, 768 KB, 1024 KB */
+        static const char *const ticks[5] = { "0 KB", "256 KB", "512 KB", "768 KB", "1024 KB" };
+        for (int t = 0; t < 5; t++) {
+            float tx = bar.x + (bar.width * (float)t) / 4.0f;
+            DrawLine((int)tx, (int)(bar.y + bar.height + 2), (int)tx, (int)(bar.y + bar.height + 7), C_BORDER);
+            float tw = measure_txt(f->mono, ticks[t], 12.0f);
+            float lx_pos = (t == 0) ? tx : (t == 4 ? tx - tw : tx - tw * 0.5f);
+            draw_txt(f->mono, ticks[t], lx_pos, bar.y + bar.height + 10.0f, 12.0f, C_MUTED);
+        }
+    } else {
+        /* Spacious 64 x 16 = 1,024 x 1 KiB Rectangular Page Tile Grid */
+        float cell_w = map_area.width / (float)TILE_COLS;
+        float cell_h = 144.0f / (float)TILE_ROWS;
+
+        unsigned char tile_state[TILE_COUNT];
+        int tile_blk[TILE_COUNT];
+        memset(tile_state, 0, sizeof(tile_state));
+        for (int c = 0; c < TILE_COUNT; c++) tile_blk[c] = -1;
+
+        for (size_t i = 0; i < block_count && i < MAX_BLOCKS; i++) {
+            size_t t0 = blocks[i].offset / TILE_BYTES;
+            size_t t1 = (blocks[i].offset + blocks[i].size + TILE_BYTES - 1) / TILE_BYTES;
+            if (t1 > TILE_COUNT) t1 = TILE_COUNT;
+            size_t pay_end = blocks[i].offset + 16 + blocks[i].requested;
+            for (size_t c = t0; c < t1; c++) {
+                tile_blk[c] = (int)i;
+                if (!blocks[i].allocated) tile_state[c] = 0;
+                else tile_state[c] = (c * TILE_BYTES + TILE_BYTES / 2 < pay_end) ? 1 : 2;
+            }
+        }
+
+        if (CheckCollisionPointRec(mouse, (Rectangle){ map_area.x, map_area.y, map_area.width, 144.0f })) {
+            int gx = (int)((mouse.x - map_area.x) / cell_w);
+            int gy = (int)((mouse.y - map_area.y) / cell_h);
+            if (gx >= 0 && gx < TILE_COLS && gy >= 0 && gy < TILE_ROWS) {
+                hovered_idx = tile_blk[gy * TILE_COLS + gx];
+            }
+        }
+
+        for (int r = 0; r < TILE_ROWS; r++) {
+            for (int c = 0; c < TILE_COLS; c++) {
+                int idx = r * TILE_COLS + c;
+                Color tc = (tile_state[idx] == 1) ? C_BLUE :
+                           (tile_state[idx] == 2) ? C_AMBER : C_FREE_BLK;
+                Rectangle cr = {
+                    map_area.x + (float)c * cell_w + 1.0f,
+                    map_area.y + (float)r * cell_h + 1.0f,
+                    cell_w - 2.0f,
+                    cell_h - 2.0f
+                };
+                DrawRectangleRounded(cr, 0.25f, 4, tc);
+                if (hovered_idx >= 0 && tile_blk[idx] == hovered_idx) {
+                    DrawRectangleLinesEx(cr, 1.5f, C_GOLD);
                 }
             }
+        }
+    }
+
+    /* Sleek 1-Line Inspector / Event Footer inside Hero Card */
+    Rectangle insp = { hero.x + 20, hero.y + hero.height - 52, hero.width - 40, 36 };
+    DrawRectangleRounded(insp, 0.25f, 6, C_BG);
+    DrawRectangleRoundedLinesEx(insp, 0.25f, 6, 1.0f, C_BORDER);
+
+    if (hovered_idx >= 0 && (size_t)hovered_idx < block_count) {
+        const alloc_block_info_t *b = &blocks[hovered_idx];
+        size_t waste = (b->allocated && b->size > b->requested) ? (b->size - b->requested) : 0;
+        double wpct = (b->allocated && b->size) ? (100.0 * (double)waste / (double)b->size) : 0.0;
+        char info[200];
+        if (b->allocated) {
+            snprintf(info, sizeof(info),
+                     "Block #%d/%zu   |   ALLOCATED   |   Offset: 0x%05zX   |   Block Size: %.2f KB (%zu B)   |   Payload: %zu B   |   Waste: %zu B (%.1f%%)",
+                     hovered_idx, block_count, b->offset, (double)b->size / 1024.0, b->size,
+                     b->requested, waste, wpct);
         } else {
-            DrawRectangle(x0, STRIP_Y, w, STRIP_H, COL_FREE);
+            snprintf(info, sizeof(info),
+                     "Block #%d/%zu   |   FREE BLOCK   |   Offset: 0x%05zX   |   Contiguous Capacity: %.2f KB (%zu B)",
+                     hovered_idx, block_count, b->offset, (double)b->size / 1024.0, b->size);
         }
-        DrawLine(x0, STRIP_Y, x0, STRIP_Y + STRIP_H, (Color){ 20, 26, 38, 255 });
-        if (w >= 54) {
-            char kb[24];
-            snprintf(kb, sizeof(kb), "%zuK", blocks[i].size / 1024);
-            DrawText(kb, x0 + 5, STRIP_Y + 19, 15, RAYWHITE);
-        }
-    }
-    if (hovered_idx >= 0 && stats->heap_size > 0) {
-        const alloc_block_info_t *hb = &blocks[hovered_idx];
-        int hx = STRIP_X + (int)((float)hb->offset / (float)stats->heap_size * STRIP_W);
-        int hw = (int)((float)hb->size / (float)stats->heap_size * STRIP_W);
-        if (hw < 3) hw = 3;
-        DrawRectangleLinesEx((Rectangle){ (float)hx, (float)STRIP_Y, (float)hw, (float)STRIP_H },
-                             2.5f, COL_HOVER);
-    }
-    DrawRectangleLines(STRIP_X, STRIP_Y, STRIP_W, STRIP_H, COL_BORDER);
-
-    /* ---- 2) Left 2D 64x64 Memory Cell Grid (4,096 x 256 B = 1 MiB) ---- */
-    DrawText("2D Virtual Arena Map (64x64 = 4,096 cells x 256 B)", GRID_X, GRID_Y - 22, 17, RAYWHITE);
-    unsigned char cell_state[GRID_CELLS];
-    int cell_block[GRID_CELLS];
-    memset(cell_state, CELL_FREE, sizeof(cell_state));
-    for (int c = 0; c < GRID_CELLS; c++) cell_block[c] = -1;
-
-    for (size_t i = 0; i < block_count && i < MAX_BLOCKS; i++) {
-        size_t c_start = blocks[i].offset / CELL_BYTES;
-        size_t c_end   = (blocks[i].offset + blocks[i].size + CELL_BYTES - 1) / CELL_BYTES;
-        if (c_end > GRID_CELLS) c_end = GRID_CELLS;
-        size_t payload_end_byte = blocks[i].offset + 16 + blocks[i].requested;
-        for (size_t c = c_start; c < c_end; c++) {
-            cell_block[c] = (int)i;
-            if (!blocks[i].allocated) {
-                cell_state[c] = CELL_FREE;
-            } else {
-                size_t cell_mid = c * CELL_BYTES + (CELL_BYTES / 2);
-                cell_state[c] = (cell_mid < payload_end_byte) ? CELL_PAYLOAD : CELL_WASTE;
-            }
-        }
+        draw_txt(f->mono, info, insp.x + 14, insp.y + 10, 13.5f, C_GOLD);
+    } else {
+        draw_txt(f->ui_reg, ctx->last_event, insp.x + 14, insp.y + 9, 14.5f, C_SUBTEXT);
     }
 
-    DrawRectangle(GRID_X - 2, GRID_Y - 2, GRID_W + 4, GRID_H + 4, COL_PANEL);
-    for (int gy = 0; gy < GRID_DIM; gy++) {
-        for (int gx = 0; gx < GRID_DIM; gx++) {
-            int idx = gy * GRID_DIM + gx;
-            Color cc = (cell_state[idx] == CELL_PAYLOAD) ? COL_PAYLOAD :
-                       (cell_state[idx] == CELL_WASTE)   ? COL_WASTE   : COL_FREE;
-            int px = GRID_X + gx * CELL_PX;
-            int py = GRID_Y + gy * CELL_PX;
-            DrawRectangle(px, py, CELL_PX - 1, CELL_PX - 1, cc);
-            if (hovered_idx >= 0 && cell_block[idx] == hovered_idx) {
-                DrawRectangleLines(px, py, CELL_PX - 1, CELL_PX - 1, COL_HOVER);
-            }
-        }
-    }
-    DrawRectangleLines(GRID_X - 2, GRID_Y - 2, GRID_W + 4, GRID_H + 4, COL_BORDER);
+    /* =========================================================================
+     * 3) BOTTOM ANALYTICS ROW: 4 KPI CARDS + FRAGMENTATION TREND (y = 420 .. 718)
+     * ========================================================================= */
+    char val_buf[64], sub_buf[96];
 
-    /* ---- 3) Right-Top Real-Time Fragmentation & Utilization Chart ---- */
-    DrawText("Live Fragmentation & Utilization Trajectory", CHART_X, CHART_Y - 22, 17, RAYWHITE);
-    DrawRectangle(CHART_X, CHART_Y, CHART_W, CHART_H, COL_PANEL);
-    for (int g = 1; g <= 3; g++) {
-        int gy = CHART_Y + CHART_H - (CHART_H * g) / 4;
-        DrawLine(CHART_X, gy, CHART_X + CHART_W, gy, (Color){ 40, 52, 72, 255 });
-        char pct[16];
-        snprintf(pct, sizeof(pct), "%d%%", g * 25);
-        DrawText(pct, CHART_X + 6, gy - 14, 13, GRAY);
+    /* KPI 1: External Fragmentation */
+    snprintf(val_buf, sizeof(val_buf), "%.1f%%", ext_frag * 100.0);
+    snprintf(sub_buf, sizeof(sub_buf), "Largest free: %zu KB of %zu KB",
+             stats->largest_free / 1024, stats->free_bytes / 1024);
+    draw_kpi_card(f, (Rectangle){ 32, 420, 270, 142 },
+                  "EXTERNAL FRAGMENTATION", val_buf, sub_buf, (float)ext_frag, C_CYAN);
+
+    /* KPI 2: Internal Fragmentation */
+    snprintf(val_buf, sizeof(val_buf), "%.1f%%", int_frag * 100.0);
+    size_t waste_kb = (stats->used_block_bytes > stats->requested_bytes)
+                    ? (stats->used_block_bytes - stats->requested_bytes) / 1024 : 0;
+    snprintf(sub_buf, sizeof(sub_buf), "Overhead + padding: %zu KB", waste_kb);
+    draw_kpi_card(f, (Rectangle){ 316, 420, 270, 142 },
+                  "INTERNAL FRAGMENTATION", val_buf, sub_buf, (float)int_frag, C_AMBER);
+
+    /* KPI 3: Arena Utilization */
+    float util_frac = stats->heap_size ? (float)stats->used_block_bytes / (float)stats->heap_size : 0.0f;
+    snprintf(val_buf, sizeof(val_buf), "%zu / %zu KB",
+             stats->used_block_bytes / 1024, stats->heap_size / 1024);
+    snprintf(sub_buf, sizeof(sub_buf), "%zu allocated  |  %zu free blocks",
+             stats->n_alloc_blocks, stats->n_free_blocks);
+    draw_kpi_card(f, (Rectangle){ 32, 576, 270, 142 },
+                  "ARENA UTILIZATION", val_buf, sub_buf, util_frac, C_EMERALD);
+
+    /* KPI 4: Allocation Success Rate */
+    double sr = ctx->alloc_attempts
+              ? ((double)ctx->alloc_successes / (double)ctx->alloc_attempts) : 1.0;
+    snprintf(val_buf, sizeof(val_buf), "%.1f%%", sr * 100.0);
+    snprintf(sub_buf, sizeof(sub_buf), "%zu operations executed", ctx->ops_done);
+    draw_kpi_card(f, (Rectangle){ 316, 576, 270, 142 },
+                  "ALLOCATION SUCCESS", val_buf, sub_buf, (float)sr, C_BLUE);
+
+    /* Right Half: Clean Fragmentation Trend Chart (x = 602, y = 420, w = 566, h = 298) */
+    Rectangle chart_card = { 602, 420, 566, 298 };
+    draw_card(chart_card);
+    draw_txt(f->ui_bold, "Fragmentation & Usage Over Time", chart_card.x + 20, chart_card.y + 16, 16.5f, C_TEXT);
+
+    /* Clean chart legend */
+    float clx = chart_card.x + 305;
+    float cly = chart_card.y + 19;
+    DrawRectangle((int)clx, (int)cly + 5, 12, 3, C_CYAN);
+    draw_txt(f->ui_reg, "External", clx + 17, cly, 13.5f, C_SUBTEXT);
+    DrawRectangle((int)clx + 84, (int)cly + 5, 12, 3, C_AMBER);
+    draw_txt(f->ui_reg, "Internal", clx + 101, cly, 13.5f, C_SUBTEXT);
+    DrawRectangle((int)clx + 166, (int)cly + 5, 12, 3, C_EMERALD);
+    draw_txt(f->ui_reg, "Used", clx + 183, cly, 13.5f, C_SUBTEXT);
+
+    Rectangle plot = { chart_card.x + 48, chart_card.y + 54, chart_card.width - 68, chart_card.height - 74 };
+    DrawRectangleRounded(plot, 0.04f, 6, C_BG);
+
+    for (int g = 0; g <= 4; g++) {
+        float gy = plot.y + plot.height - (plot.height * (float)g) / 4.0f;
+        DrawLine((int)plot.x, (int)gy, (int)(plot.x + plot.width), (int)gy,
+                 (g == 0 || g == 4) ? C_BORDER : (Color){ 24, 34, 52, 255 });
+        char ylbl[16];
+        snprintf(ylbl, sizeof(ylbl), "%d%%", g * 25);
+        float yw = measure_txt(f->mono, ylbl, 11.5f);
+        draw_txt(f->mono, ylbl, plot.x - yw - 8.0f, gy - 6.0f, 11.5f, C_MUTED);
     }
 
     if (ctx->hist_count >= 2) {
+        float pad_y = 8.0f;
+        float usable_h = plot.height - pad_y * 2.0f;
         for (int k = 1; k < ctx->hist_count; k++) {
             int i0 = (ctx->hist_head + k - 1) % HISTORY_LEN;
             int i1 = (ctx->hist_head + k) % HISTORY_LEN;
-            float x0 = (float)CHART_X + (float)(k - 1) / (float)(HISTORY_LEN - 1) * (float)CHART_W;
-            float x1 = (float)CHART_X + (float)k / (float)(HISTORY_LEN - 1) * (float)CHART_W;
+            float x0 = plot.x + ((float)(k - 1) / (float)(HISTORY_LEN - 1)) * plot.width;
+            float x1 = plot.x + ((float)k / (float)(HISTORY_LEN - 1)) * plot.width;
 
-            float ye0 = (float)(CHART_Y + CHART_H) - ctx->ext_hist[i0] * (float)(CHART_H - 12);
-            float ye1 = (float)(CHART_Y + CHART_H) - ctx->ext_hist[i1] * (float)(CHART_H - 12);
-            DrawLineEx((Vector2){ x0, ye0 }, (Vector2){ x1, ye1 }, 2.0f, COL_EXT_LINE);
+            float ye0 = (plot.y + plot.height - pad_y) - ctx->ext_hist[i0] * usable_h;
+            float ye1 = (plot.y + plot.height - pad_y) - ctx->ext_hist[i1] * usable_h;
+            DrawLineEx((Vector2){ x0, ye0 }, (Vector2){ x1, ye1 }, 2.2f, C_CYAN);
 
-            float yi0 = (float)(CHART_Y + CHART_H) - ctx->int_hist[i0] * (float)(CHART_H - 12);
-            float yi1 = (float)(CHART_Y + CHART_H) - ctx->int_hist[i1] * (float)(CHART_H - 12);
-            DrawLineEx((Vector2){ x0, yi0 }, (Vector2){ x1, yi1 }, 2.0f, COL_INT_LINE);
+            float yi0 = (plot.y + plot.height - pad_y) - ctx->int_hist[i0] * usable_h;
+            float yi1 = (plot.y + plot.height - pad_y) - ctx->int_hist[i1] * usable_h;
+            DrawLineEx((Vector2){ x0, yi0 }, (Vector2){ x1, yi1 }, 2.2f, C_AMBER);
 
-            float yu0 = (float)(CHART_Y + CHART_H) - ctx->util_hist[i0] * (float)(CHART_H - 12);
-            float yu1 = (float)(CHART_Y + CHART_H) - ctx->util_hist[i1] * (float)(CHART_H - 12);
-            DrawLineEx((Vector2){ x0, yu0 }, (Vector2){ x1, yu1 }, 1.6f, COL_UTIL_LINE);
+            float yu0 = (plot.y + plot.height - pad_y) - ctx->util_hist[i0] * usable_h;
+            float yu1 = (plot.y + plot.height - pad_y) - ctx->util_hist[i1] * usable_h;
+            DrawLineEx((Vector2){ x0, yu0 }, (Vector2){ x1, yu1 }, 1.8f, C_EMERALD);
         }
     }
-    DrawRectangleLines(CHART_X, CHART_Y, CHART_W, CHART_H, COL_BORDER);
-    DrawRectangle(CHART_X + 252, CHART_Y + 14, 14, 3, COL_EXT_LINE);
-    DrawText("External Frag", CHART_X + 272, CHART_Y + 8, 15, COL_EXT_LINE);
-    DrawRectangle(CHART_X + 394, CHART_Y + 14, 14, 3, COL_INT_LINE);
-    DrawText("Internal Frag", CHART_X + 414, CHART_Y + 8, 15, COL_INT_LINE);
-    DrawRectangle(CHART_X + 532, CHART_Y + 14, 14, 3, COL_UTIL_LINE);
-    DrawText("Arena Used",    CHART_X + 552, CHART_Y + 8, 15, COL_UTIL_LINE);
-
-    /* ---- 4) Right-Bottom Telemetry & Hover Block Inspector ---- */
-    DrawRectangle(INFO_X, INFO_Y, INFO_W, INFO_H, COL_PANEL);
-    DrawRectangleLines(INFO_X, INFO_Y, INFO_W, INFO_H, COL_BORDER);
-    DrawLine(INFO_X + 340, INFO_Y + 12, INFO_X + 340, INFO_Y + INFO_H - 12, COL_BORDER);
-
-    DrawText("Arena Telemetry", INFO_X + 16, INFO_Y + 12, 19, SKYBLUE);
-    char line[128];
-    double sr = ctx->alloc_attempts ? (100.0 * (double)ctx->alloc_successes / (double)ctx->alloc_attempts) : 100.0;
-    snprintf(line, sizeof(line), "Operations:      %zu  (Success: %.1f%%)", ctx->ops_done, sr);
-    DrawText(line, INFO_X + 16, INFO_Y + 42, 16, RAYWHITE);
-    snprintf(line, sizeof(line), "Used / Req:      %zu KB / %zu KB",
-             stats->used_block_bytes / 1024, stats->requested_bytes / 1024);
-    DrawText(line, INFO_X + 16, INFO_Y + 67, 16, RAYWHITE);
-    snprintf(line, sizeof(line), "Free / Max Free: %zu KB / %zu KB",
-             stats->free_bytes / 1024, stats->largest_free / 1024);
-    DrawText(line, INFO_X + 16, INFO_Y + 92, 16, RAYWHITE);
-    snprintf(line, sizeof(line), "Blocks:          %zu alloc  |  %zu free",
-             stats->n_alloc_blocks, stats->n_free_blocks);
-    DrawText(line, INFO_X + 16, INFO_Y + 117, 16, RAYWHITE);
-    snprintf(line, sizeof(line), "External Frag:   %.2f%%", ext_frag * 100.0);
-    DrawText(line, INFO_X + 16, INFO_Y + 145, 17, COL_EXT_LINE);
-    snprintf(line, sizeof(line), "Internal Frag:   %.2f%%", int_frag * 100.0);
-    DrawText(line, INFO_X + 16, INFO_Y + 172, 17, COL_INT_LINE);
-
-    int rx = INFO_X + 356;
-    DrawText("Block Header Inspector", rx, INFO_Y + 12, 19, COL_HOVER);
-    if (hovered_idx >= 0 && (size_t)hovered_idx < block_count) {
-        const alloc_block_info_t *b = &blocks[hovered_idx];
-        size_t waste = b->allocated && b->size > b->requested ? (b->size - b->requested) : 0;
-        double waste_pct = (b->allocated && b->size) ? (100.0 * (double)waste / (double)b->size) : 0.0;
-
-        snprintf(line, sizeof(line), "Physical Block: #%d / %zu", hovered_idx, block_count);
-        DrawText(line, rx, INFO_Y + 42, 16, RAYWHITE);
-        snprintf(line, sizeof(line), "State:          %s", b->allocated ? "ALLOCATED" : "FREE");
-        DrawText(line, rx, INFO_Y + 67, 16, b->allocated ? COL_UTIL_LINE : LIGHTGRAY);
-        snprintf(line, sizeof(line), "Arena Offset:   0x%05zX (%zu B)", b->offset, b->offset);
-        DrawText(line, rx, INFO_Y + 92, 16, RAYWHITE);
-        snprintf(line, sizeof(line), "Total Size:     %zu B (%.2f KB)", b->size, (double)b->size / 1024.0);
-        DrawText(line, rx, INFO_Y + 117, 16, RAYWHITE);
-        snprintf(line, sizeof(line), "User Payload:   %zu B", b->requested);
-        DrawText(line, rx, INFO_Y + 142, 16, COL_PAYLOAD);
-        snprintf(line, sizeof(line), "Header+Pad:     %zu B (%.1f%%)", waste, waste_pct);
-        DrawText(line, rx, INFO_Y + 167, 16, COL_WASTE);
-    } else {
-        DrawText("Hover mouse over any region in", rx, INFO_Y + 58, 16, LIGHTGRAY);
-        DrawText("the 1D Arena Strip or 64x64 Grid", rx, INFO_Y + 82, 16, LIGHTGRAY);
-        DrawText("to inspect live Knuth boundary", rx, INFO_Y + 106, 16, LIGHTGRAY);
-        DrawText("tags or Buddy order headers.", rx, INFO_Y + 130, 16, LIGHTGRAY);
-    }
-
-    /* ---- Footer Legend ---- */
-    int ly = 668;
-    DrawRectangle(36,  ly, 18, 18, COL_PAYLOAD);
-    DrawText("Allocated Payload", 62, ly + 1, 17, RAYWHITE);
-    DrawRectangle(250, ly, 18, 18, COL_WASTE);
-    DrawText("Internal Frag / Tag Overhead", 276, ly + 1, 17, RAYWHITE);
-    DrawRectangle(555, ly, 18, 18, COL_FREE);
-    DrawText("Free Contiguous Space", 581, ly + 1, 17, RAYWHITE);
-    DrawText("Keys 1-6: first/next/best/worst/explicit/segregated  |  Key 7: buddy_system",
-             36, ly + 30, 15, GRAY);
+    DrawRectangleRoundedLinesEx(plot, 0.04f, 6, 1.0f, C_BORDER);
 }
 
-static void export_mode_screenshot(strategy_t strat, int use_buddy,
-                                   size_t bursts, const char *filename)
+static void export_mode_screenshot(const ui_fonts_t *fonts, strategy_t strat,
+                                   int use_buddy, size_t bursts, const char *filename)
 {
-    sim_ctx_t ctx;
+    static sim_ctx_t ctx;
+    static alloc_block_info_t blocks[MAX_BLOCKS];
     memset(&ctx, 0, sizeof(ctx));
-    ctx.workload = GUI_WORKLOAD_SAWTOOTH;
+    ctx.workload  = GUI_WORKLOAD_SAWTOOTH;
+    ctx.view_mode = VIEW_LINEAR;
     reset_sim(&ctx, strat, use_buddy);
 
     for (size_t b = 0; b < bursts; b++) {
-        step_simulation(&ctx, 3);
+        step_simulation(&ctx, 2);
     }
 
     alloc_stats_t stats;
-    static alloc_block_info_t blocks[MAX_BLOCKS];
     size_t block_count = 0;
     double ext_frag = 0.0, int_frag = 0.0;
     snapshot_metrics(&ctx, &stats, blocks, &block_count, &ext_frag, &int_frag);
 
-    /* Hover a mid-heap block so the Block Inspector panel is demonstrated in screenshots */
-    Vector2 demo_mouse = { STRIP_X + 260.0f, STRIP_Y + 20.0f };
+    Vector2 demo_mouse = { 280.0f, 220.0f };
 
     RenderTexture2D target = LoadRenderTexture(WINDOW_WIDTH, WINDOW_HEIGHT);
     BeginTextureMode(target);
-    render_dashboard(&ctx, &stats, blocks, block_count, ext_frag, int_frag, demo_mouse);
+    render_and_interact(&ctx, fonts, &stats, blocks, block_count, ext_frag, int_frag, demo_mouse, 0);
     EndTextureMode();
 
     Image img = LoadImageFromTexture(target.texture);
@@ -580,18 +778,23 @@ static void export_mode_screenshot(strategy_t strat, int use_buddy,
 
 int main(int argc, char **argv)
 {
+    ui_fonts_t fonts;
+    memset(&fonts, 0, sizeof(fonts));
+
     if (argc > 1 && strcmp(argv[1], "--export-screenshots") == 0) {
         SetTraceLogLevel(LOG_WARNING);
-        SetConfigFlags(FLAG_WINDOW_HIDDEN);
-        InitWindow(WINDOW_WIDTH, WINDOW_HEIGHT, "Custom Heap Allocator Visualizer");
+        SetConfigFlags(FLAG_WINDOW_HIDDEN | FLAG_MSAA_4X_HINT);
+        InitWindow(WINDOW_WIDTH, WINDOW_HEIGHT, "Heap Memory Allocator Visualizer");
         if (!IsWindowReady()) {
             fprintf(stderr, "gui_simulator: OpenGL window context unavailable\n");
             return 1;
         }
-        export_mode_screenshot(FIRST_FIT,      0, 95, "assets/fig_gui_first_fit.png");
-        export_mode_screenshot(EXPLICIT_FIT,   0, 95, "assets/fig_gui_explicit_fit.png");
-        export_mode_screenshot(SEGREGATED_FIT, 0, 95, "assets/fig_gui_segregated_fit.png");
-        export_mode_screenshot(FIRST_FIT,      1, 95, "assets/fig_gui_buddy.png");
+        load_ui_fonts(&fonts);
+        export_mode_screenshot(&fonts, FIRST_FIT,      0, 95, "assets/fig_gui_first_fit.png");
+        export_mode_screenshot(&fonts, EXPLICIT_FIT,   0, 95, "assets/fig_gui_explicit_fit.png");
+        export_mode_screenshot(&fonts, SEGREGATED_FIT, 0, 95, "assets/fig_gui_segregated_fit.png");
+        export_mode_screenshot(&fonts, FIRST_FIT,      1, 95, "assets/fig_gui_buddy.png");
+        unload_ui_fonts(&fonts);
         buddy_destroy();
         allocator_destroy();
         CloseWindow();
@@ -601,20 +804,30 @@ int main(int argc, char **argv)
     static sim_ctx_t ctx;
     static alloc_block_info_t blocks[MAX_BLOCKS];
     memset(&ctx, 0, sizeof(ctx));
-    ctx.workload = GUI_WORKLOAD_SAWTOOTH;
+    ctx.workload  = GUI_WORKLOAD_SAWTOOTH;
+    ctx.view_mode = VIEW_LINEAR;
     reset_sim(&ctx, SEGREGATED_FIT, 0);
 
-    InitWindow(WINDOW_WIDTH, WINDOW_HEIGHT, "Custom C11 Heap Memory Allocator - Live Visualizer");
+    SetConfigFlags(FLAG_WINDOW_HIGHDPI | FLAG_MSAA_4X_HINT);
+    InitWindow(WINDOW_WIDTH, WINDOW_HEIGHT, "Heap Memory Allocator - Live Arena Visualizer");
+    if (!IsWindowReady()) {
+        fprintf(stderr, "gui_simulator: failed to open GUI window\n");
+        return 1;
+    }
+    load_ui_fonts(&fonts);
     SetTargetFPS(60);
 
     float timer = 0.0f;
-    const float tick_interval = 0.08f;
+    const float tick_interval = 0.14f;
 
     while (!WindowShouldClose()) {
         float dt = GetFrameTime();
         if (!ctx.paused) timer += dt;
 
-        if (IsKeyPressed(KEY_P)) ctx.paused = !ctx.paused;
+        if (IsKeyPressed(KEY_P))     ctx.paused = !ctx.paused;
+        if (IsKeyPressed(KEY_V) || IsKeyPressed(KEY_G))
+            ctx.view_mode = (ctx.view_mode == VIEW_LINEAR) ? VIEW_GRID_2D : VIEW_LINEAR;
+
         if (IsKeyPressed(KEY_ONE))   reset_sim(&ctx, FIRST_FIT, 0);
         if (IsKeyPressed(KEY_TWO))   reset_sim(&ctx, NEXT_FIT, 0);
         if (IsKeyPressed(KEY_THREE)) reset_sim(&ctx, BEST_FIT, 0);
@@ -627,13 +840,13 @@ int main(int argc, char **argv)
             ctx.workload = (gui_workload_t)((ctx.workload + 1) % GUI_WORKLOAD_COUNT);
             reset_sim(&ctx, ctx.strategy, ctx.use_buddy);
         }
-        if (IsKeyPressed(KEY_R)) reset_sim(&ctx, ctx.strategy, ctx.use_buddy);
-        if (IsKeyPressed(KEY_C)) clear_all_allocations(&ctx);
-        if (IsKeyPressed(KEY_S)) step_simulation(&ctx, 1);
+        if (IsKeyPressed(KEY_R))     reset_sim(&ctx, ctx.strategy, ctx.use_buddy);
+        if (IsKeyPressed(KEY_C))     clear_all_allocations(&ctx);
+        if (IsKeyPressed(KEY_S))     step_simulation(&ctx, 1);
         if (IsKeyPressed(KEY_SPACE)) step_simulation(&ctx, 24);
 
         if (!ctx.paused && timer >= tick_interval) {
-            step_simulation(&ctx, 2);
+            step_simulation(&ctx, 1);
             timer = 0.0f;
         }
 
@@ -643,11 +856,13 @@ int main(int argc, char **argv)
         snapshot_metrics(&ctx, &stats, blocks, &block_count, &ext_frag, &int_frag);
 
         BeginDrawing();
-        render_dashboard(&ctx, &stats, blocks, block_count, ext_frag, int_frag, GetMousePosition());
+        render_and_interact(&ctx, &fonts, &stats, blocks, block_count, ext_frag, int_frag,
+                            GetMousePosition(), IsMouseButtonPressed(MOUSE_BUTTON_LEFT));
         EndDrawing();
     }
 
     clear_all_allocations(&ctx);
+    unload_ui_fonts(&fonts);
     buddy_destroy();
     allocator_destroy();
     CloseWindow();

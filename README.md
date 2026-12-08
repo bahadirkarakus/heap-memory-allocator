@@ -15,12 +15,8 @@ Rather than relying on `libc`'s `malloc`, this allocator requests raw virtual me
 
 ## Visual Previews
 
-### Real-Time Raylib 60 FPS Dual-View Heap Visualizer (`gui_simulator`)
-Simultaneous live visualization of:
-1. **Top 1D Proportional Physical Arena Strip** with block boundary markers and hover highlighting,
-2. **Left 2D Virtual Arena Matrix** ($64\times 64 = 4,096$ cells $\times 256\,\text{B} = 1\,\text{MiB}$),
-3. **Right-Top Live Fragmentation & Utilization Trajectory** (rolling 200-step history), and
-4. **Right-Bottom Arena Telemetry & Interactive Block Header Inspector** (hover any block to inspect its Knuth boundary tags or Buddy order headers).
+### Real-Time Raylib 60 FPS HiDPI Heap Visualizer (`gui_simulator`)
+Modern dark-themed macOS/Linux HiDPI dashboard featuring anti-aliased vector typography, clickable strategy tabs & toolbar controls, a spacious **Physical 1 MiB Arena Map** (with live toggle between **Linear Blocks** and **2D 1 KB Tile Grid**), a `0..1024 KB` memory ruler, a hover-activated **Block Inspector**, **4 live KPI progress cards**, and a **Fragmentation & Usage Over Time** trend chart:
 
 | Implicit First-Fit (`[1]`) | Size-Class Segregated-Fit (`[6]`) | Binary Buddy System (`[7]`) |
 | :---: | :---: | :---: |
@@ -190,9 +186,10 @@ ALLOC_STRATEGY=segregated_fit ALLOC_STATS=1 LD_PRELOAD=./liballocator_preload.so
 #### GUI Keyboard & Mouse Controls
 | Input | Action |
 | :---: | :--- |
-| `1` – `6` | Switch live to `first_fit`, `next_fit`, `best_fit`, `worst_fit`, `explicit_fit`, or `segregated_fit` |
-| `7` / `B` | Switch live to `buddy_system` |
-| `W` | Cycle live workload (`Sawtooth Burst` $\to$ `Uniform` $\to$ `Pareto Small-Object`) |
+| `1` – `6` *(or Click Tab)* | Switch live to `first_fit`, `next_fit`, `best_fit`, `worst_fit`, `explicit_fit`, or `segregated_fit` |
+| `7` / `B` *(or Click Tab)* | Switch live to `buddy_system` |
+| `V` / `G` *(or Click View)* | Toggle arena view between **Linear Blocks** and **2D Tile Grid** |
+| `W` *(or Click Button)* | Cycle live workload (`Sawtooth` $\to$ `Uniform` $\to$ `Pareto`) |
 | `SPACE` | Inject an immediate 24-operation `malloc` / `free` / `realloc` burst |
 | `S` | Execute a single operation step (ideal while paused) |
 | `P` | Pause / Resume continuous simulation |

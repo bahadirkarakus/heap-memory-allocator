@@ -27,6 +27,7 @@
 static pthread_once_t preload_once = PTHREAD_ONCE_INIT;
 static int print_stats_on_exit = 0;
 
+#ifndef __APPLE__
 static void write_str(const char *s)
 {
     if (s) {
@@ -34,6 +35,7 @@ static void write_str(const char *s)
         (void)ignored;
     }
 }
+#endif
 
 static void init_preload(void)
 {
