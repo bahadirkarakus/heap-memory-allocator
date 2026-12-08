@@ -23,10 +23,13 @@ static void test_basic(void)
     CHECK(a && b && c, "malloc returned NULL");
     CHECK(((uintptr_t)a % 16) == 0 && ((uintptr_t)b % 16) == 0, "misaligned pointer");
     CHECK(my_usable_size(a) >= 100, "invalid usable_size");
+    CHECK(allocator_owns_ptr(a), "allocator_owns_ptr failed on valid block");
+    CHECK(!allocator_owns_ptr(&a), "allocator_owns_ptr matched stack variable");
     memset(a, 0xAA, 100); memset(b, 0xBB, 200); memset(c, 0xCC, 300);
     expect_heap_ok("after malloc");
 
     /* Leak detector should report 3 blocks (600 bytes) */
+    printf("  [TEST] Testing intentional leak detection before free...\n");
     CHECK(allocator_report_leaks() == 600, "leak detector should report 600 bytes");
 
     my_free(b);                       /* middle block freed */
@@ -41,6 +44,7 @@ static void test_basic(void)
     alloc_stats_t s; allocator_get_stats(&s);
     CHECK(s.n_free_blocks == 1 && s.n_alloc_blocks == 0, "heap must have a single free block");
     CHECK(s.largest_free == s.heap_size, "entire heap must be free and coalesced");
+    printf("  [PASS] Leak detector and coalescing verified.\n");
 }
 
 static void test_edge_cases(void)
@@ -54,7 +58,7 @@ static void test_edge_cases(void)
     for (int i = 0; i < 256; i++) if (z[i]) zero = 0;
     CHECK(zero, "calloc did not zero-initialize memory");
 
-    alloc_stats_t s0; allocator_get_stats(&s0);
+    printf("  [TEST] Testing intentional double-free and invalid pointer guards...\n");
     my_free(z);
     my_free(z);                       /* double free: must be caught without corrupting heap */
     my_free((void *)0x1234);          /* invalid pointer */
@@ -62,6 +66,38 @@ static void test_edge_cases(void)
     alloc_stats_t s1; allocator_get_stats(&s1);
     CHECK(s1.errors == 3, "double free / invalid free / invalid realloc not caught");
     expect_heap_ok("after invalid free tests");
+    printf("  [PASS] All fault protections successfully caught invalid operations.\n");
+}
+
+static void test_guard_canary_and_poison(strategy_t st)
+{
+    allocator_set_guard_mode(1);
+    allocator_init(st);
+
+    /* Request 100 bytes => block=128B, usable=104B => 4-byte redzone canary [100..103] */
+    unsigned char *buf = my_malloc(100);
+    CHECK(buf != NULL, "guard mode malloc failed");
+    memset(buf, 0x11, 100);
+    expect_heap_ok("guard mode valid write");
+
+    /* Deliberately write 1 byte past requested size (off-by-one heap buffer overflow) */
+    buf[100] = 0xFF;
+    CHECK(heap_check(0) == -1, "heap_check should detect 1-byte redzone canary corruption");
+
+    /* Restore canary, then test detection inside my_free() */
+    buf[100] = 0xA5;
+    expect_heap_ok("guard mode after restoring canary");
+    buf[100] = 0xEE;
+    my_free(buf);
+
+    alloc_stats_t s;
+    allocator_get_stats(&s);
+    CHECK(s.errors == 1, "my_free must record redzone buffer-overflow error");
+
+    /* Freed payload beyond next_free pointer (offset >= 8) must be poisoned with 0xDE */
+    CHECK(buf[16] == 0xDE && buf[64] == 0xDE, "freed block payload was not poisoned with 0xDE");
+
+    allocator_set_guard_mode(0);
 }
 
 static void test_realloc(void)
@@ -122,7 +158,7 @@ static void test_random(unsigned seed)
             my_free(slot[i].p);
             slot[i].p = NULL;
         } else {
-            size_t n = (rand() % 10 == 0) ? 1 + rand() % 20000 : 1 + rand() % 1500;
+            size_t n = (rand() % 10 == 0) ? 1 + (size_t)(rand() % 20000) : 1 + (size_t)(rand() % 1500);
             unsigned char *p = my_malloc(n);
             if (p) {
                 slot[i].p = p; slot[i].n = n; slot[i].tag = (unsigned char)(it & 0xFF);
@@ -145,7 +181,6 @@ static void *thread_worker(void *arg)
 {
     unsigned seed = (unsigned)(uintptr_t)arg;
     void *ptrs[32] = {0};
-    size_t sizes[32] = {0};
 
     for (int it = 0; it < THREAD_ITERS; it++) {
         seed = seed * 1103515245u + 12345u;
@@ -157,12 +192,10 @@ static void *thread_worker(void *arg)
                 if (np) {
                     memset(np, (int)(seed & 0xFF), new_sz);
                     ptrs[idx] = np;
-                    sizes[idx] = new_sz;
                 }
             } else {
                 my_free(ptrs[idx]);
                 ptrs[idx] = NULL;
-                sizes[idx] = 0;
             }
         } else {
             size_t sz = 16 + ((seed >> 8) % 512);
@@ -170,7 +203,6 @@ static void *thread_worker(void *arg)
             if (p) {
                 memset(p, (int)(seed & 0xFF), sz);
                 ptrs[idx] = p;
-                sizes[idx] = sz;
             }
         }
     }
@@ -199,6 +231,7 @@ int main(void)
         printf("== %s ==\n", strategy_name((strategy_t)st));
         allocator_init((strategy_t)st); test_basic();
         allocator_init((strategy_t)st); test_edge_cases();
+        test_guard_canary_and_poison((strategy_t)st);
         allocator_init((strategy_t)st); test_realloc();
         allocator_init((strategy_t)st); test_aligned_alloc();
         allocator_init((strategy_t)st); test_random(42);
@@ -206,11 +239,11 @@ int main(void)
     }
 
     /* Fragmented heap visualization sample */
-    allocator_init(FIRST_FIT);
+    allocator_init(SEGREGATED_FIT);
     void *p[8];
-    for (int i = 0; i < 8; i++) p[i] = my_malloc(20000 + i * 5000);
+    for (int i = 0; i < 8; i++) p[i] = my_malloc(20000 + (size_t)i * 5000);
     for (int i = 0; i < 8; i += 2) my_free(p[i]);
-    printf("\nFragmented heap sample:\n");
+    printf("\nFragmented heap sample (segregated_fit):\n");
     heap_map(64);
     alloc_stats_t s; allocator_get_stats(&s);
     printf("external fragmentation: %.3f, internal fragmentation: %.3f\n",
