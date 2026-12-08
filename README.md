@@ -245,5 +245,5 @@ size_t      buddy_report_leaks(void);
 
 ## Author
 
-**Fatih Bahadır Karakuş**
+**Bahadır Karakuş**
 - GitHub: [@bahadirkarakus](https://github.com/bahadirkarakus)
